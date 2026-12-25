@@ -1,0 +1,104 @@
+name: MusicFree AutoHub
+
+on:
+  schedule:
+    - cron: "17 0 * * *"
+    - cron: "17 6,12,18 * * *"
+  workflow_dispatch:
+  push:
+    paths:
+      - "config/**"
+      - "plugins/**"
+      - "scripts/**"
+      - "tests/**"
+      - ".github/workflows/maintain.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: autohub-maintenance
+  cancel-in-progress: false
+
+jobs:
+  maintain:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+    steps:
+      - name: Check out the current default branch
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Install static analysis dependencies
+        run: |
+          npm install --prefix "$RUNNER_TEMP/tools" --no-save --no-package-lock --ignore-scripts --no-audit --no-fund acorn@8.19.2 semver@7.8.6
+          echo "NODE_PATH=$RUNNER_TEMP/tools/node_modules" >> "$GITHUB_ENV"
+
+      - name: Run offline regressions
+        run: node --test tests/*.test.mjs
+
+      - name: Check subscriptions and find candidates
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          EVENT_SCHEDULE: ${{ github.event.schedule }}
+        shell: bash
+        run: |
+          args=()
+          if [[ "$GITHUB_EVENT_NAME" != schedule || "$EVENT_SCHEDULE" == '17 0 * * *' ]]; then
+            args+=(--discover)
+          fi
+          AUTOHUB_REVISION=$(git rev-parse HEAD)
+          export AUTOHUB_REVISION
+          node scripts/maintain.mjs "${args[@]}"
+
+      - name: Publish the validated catalog and report together
+        shell: bash
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- plugins.json REPORT.md README.md
+          if ! git diff --cached --quiet; then
+            git commit -m "Refresh MusicFree catalog and check results"
+            git push origin "HEAD:refs/heads/$DEFAULT_BRANCH"
+          fi
+
+      - name: Propose new sources for owner review
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          proposal="$RUNNER_TEMP/proposal.json"
+          [[ -s "$proposal" ]] || exit 0
+          hash=$(git hash-object "$proposal")
+          branch="autohub/candidates-${hash:0:12}"
+          pending=$(gh pr list --state open --base "$DEFAULT_BRANCH" --limit 100 --json headRefName --jq '[.[] | select(.headRefName | startswith("autohub/candidates-"))] | length')
+          if [[ "$pending" != 0 ]]; then
+            echo '已有待处理的候选 PR，合并或关闭后再生成新批次。' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          previous=$(gh pr list --state all --base "$DEFAULT_BRANCH" --head "$branch" --json number --jq length)
+          [[ "$previous" == 0 ]] || exit 0
+          if ! git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
+            git switch -c "$branch"
+            cp "$proposal" config/sources.json
+            git add -- config/sources.json
+            git commit -m "Propose MusicFree subscription additions"
+            git push origin "HEAD:refs/heads/$branch"
+          fi
+          if ! gh pr create --base "$DEFAULT_BRANCH" --head "$branch" --title '审核新增 MusicFree 插件' --body-file "$RUNNER_TEMP/proposal.md"; then
+            echo "正式订阅已发布。可手工创建 PR 并检查仓库的 Actions 权限。https://github.com/$GITHUB_REPOSITORY/compare/$DEFAULT_BRANCH...$branch" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
