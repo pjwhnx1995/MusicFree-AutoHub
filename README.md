@@ -3,7 +3,12 @@
 Android 和 Windows 共用一个插件订阅地址。GitHub Actions 定时检查来源，把新发现的插件放进 Pull Request，仓库主人选好后再合并。设备上的「聚合兜底路由」负责曲目匹配、线路切换和歌词。
 
 <!-- status:start -->
-**首次部署待运行** · 上传项目并成功运行维护任务后，这里会显示订阅地址和检查结果。
+**正式插件 1 个 · 本轮候选 11 个 · 异常 27 项**
+
+两端共用的订阅地址
+
+    https://raw.githubusercontent.com/pjwhnx1995/MusicFree-AutoHub/main/plugins.json
+
 <!-- status:end -->
 
 [维护报告](REPORT.md) · [来源配置](config/sources.json) · [聚合插件](plugins/fallback-router.js) · [工作流](.github/workflows/maintain.yml)

@@ -1,4 +1,10 @@
 {
-  "desc": "MusicFree AutoHub · 首次运行维护任务后生成订阅",
-  "plugins": []
+  "desc": "MusicFree AutoHub",
+  "plugins": [
+    {
+      "name": "聚合兜底路由",
+      "version": "2.0.0",
+      "url": "https://raw.githubusercontent.com/pjwhnx1995/MusicFree-AutoHub/d041d06ae7c262b660331f2dd78ce212a302912d/plugins/fallback-router.js"
+    }
+  ]
 }
