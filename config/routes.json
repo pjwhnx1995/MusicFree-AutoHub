@@ -1,0 +1,52 @@
+{
+  "version": 1,
+  "disableBuiltin": false,
+  "routes": [
+    {
+      "id": "custom-example-qq",
+      "name": "自定义QQ解析站示例（请替换为你可用的解析接口）",
+      "enabled": false,
+      "tier": 0,
+      "platforms": [
+        "qq"
+      ],
+      "method": "GET",
+      "urlTemplate": "https://your-api.example.com/music/qq?mid={qqMid}&quality={qualityLevel}",
+      "urlPaths": [
+        "data.url",
+        "url"
+      ],
+      "headers": {
+        "User-Agent": "Mozilla/5.0"
+      },
+      "audioHeaders": {
+        "Referer": "https://y.qq.com/"
+      },
+      "timeoutMs": 3000,
+      "maxAge": 300
+    },
+    {
+      "id": "custom-example-post",
+      "name": "自定义 POST 解析站示例",
+      "enabled": false,
+      "tier": 0,
+      "platforms": [
+        "qq",
+        "wy",
+        "kw"
+      ],
+      "method": "POST",
+      "urlTemplate": "https://your-api.example.com/api/{platform}",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "bodyTemplate": "{\"id\":\"{id}\",\"quality\":\"{oneQuality}\"}",
+      "urlPaths": [
+        "data.url",
+        "url"
+      ],
+      "timeoutMs": 3000,
+      "maxAge": 300
+    }
+  ]
+}

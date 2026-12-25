@@ -1,0 +1,13 @@
+{
+  "subscriptions": [
+    "https://raw.githubusercontent.com/maotoumao/MusicFreePlugins/master/plugins.json"
+  ],
+  "plugins": [
+    "https://raw.githubusercontent.com/maotoumao/MusicFreePlugins/master/dist/geciwang/index.js",
+    "https://raw.githubusercontent.com/maotoumao/MusicFreePlugins/master/dist/geciqianxun/index.js"
+  ],
+  "approved": [],
+  "ignored": [],
+  "extraHosts": [],
+  "discover": true
+}
