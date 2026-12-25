@@ -6,7 +6,52 @@
     "https://raw.githubusercontent.com/maotoumao/MusicFreePlugins/master/dist/geciwang/index.js",
     "https://raw.githubusercontent.com/maotoumao/MusicFreePlugins/master/dist/geciqianxun/index.js"
   ],
-  "approved": [],
+  "approved": [
+    {
+      "name": "酷狗音乐",
+      "url": "https://raw.githubusercontent.com/henyuer/myMusicfreePlugins/master/dist/kugou/index.js"
+    },
+    {
+      "name": "正版歌词聚合",
+      "url": "https://raw.githubusercontent.com/henyuer/myMusicfreePlugins/master/dist/lyric-hub/index.js"
+    },
+    {
+      "name": "Audiomack",
+      "url": "https://raw.githubusercontent.com/huyouming57-lab/MusicFree-Plugins-Johnson-Hu/main/plugins/Audiomack_0.1.1_12thNOV2026.js"
+    },
+    {
+      "name": "bilibili",
+      "url": "https://raw.githubusercontent.com/huyouming57-lab/MusicFree-Plugins-Johnson-Hu/main/plugins/bilibili.js"
+    },
+    {
+      "name": "LRCLIB",
+      "url": "https://raw.githubusercontent.com/huyouming57-lab/MusicFree-Plugins-Johnson-Hu/main/plugins/LRCLIB.js"
+    },
+    {
+      "name": "Doctor",
+      "url": "https://raw.githubusercontent.com/huyouming57-lab/MusicFree-Plugins-Johnson-Hu/main/plugins/MusicFreeDoctor.js"
+    },
+    {
+      "name": "Youtube",
+      "url": "https://raw.githubusercontent.com/huyouming57-lab/MusicFree-Plugins-Johnson-Hu/main/plugins/Youtube.js"
+    },
+    {
+      "name": "歌词千寻",
+      "url": "https://raw.githubusercontent.com/maotoumao/MusicFreePlugins/master/dist/geciqianxun/index.js"
+    },
+    {
+      "name": "歌词网",
+      "url": "https://raw.githubusercontent.com/maotoumao/MusicFreePlugins/master/dist/geciwang/index.js"
+    },
+    {
+      "name": "GD音乐台",
+      "url": "https://raw.githubusercontent.com/wlp20190201301-sudo/musicfree-gdmusic/main/gdmusic.js"
+    },
+    {
+      "name": "快手",
+      "url": "https://raw.githubusercontent.com/yongfanlee-lang/starry-music-plugins/main/plugins/kuaishou.js"
+    }
+  ],
   "ignored": [],
   "extraHosts": [],
   "discover": true
