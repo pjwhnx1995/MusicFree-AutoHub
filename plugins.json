@@ -5,6 +5,61 @@
       "name": "聚合兜底路由",
       "version": "2.0.0",
       "url": "https://raw.githubusercontent.com/pjwhnx1995/MusicFree-AutoHub/d041d06ae7c262b660331f2dd78ce212a302912d/plugins/fallback-router.js"
+    },
+    {
+      "name": "酷狗音乐",
+      "url": "https://raw.githubusercontent.com/henyuer/myMusicfreePlugins/master/dist/kugou/index.js",
+      "version": "2.0.0"
+    },
+    {
+      "name": "正版歌词聚合",
+      "url": "https://raw.githubusercontent.com/henyuer/myMusicfreePlugins/master/dist/lyric-hub/index.js",
+      "version": "1.0.0"
+    },
+    {
+      "name": "Audiomack",
+      "url": "https://raw.githubusercontent.com/huyouming57-lab/MusicFree-Plugins-Johnson-Hu/main/plugins/Audiomack_0.1.1_12thNOV2026.js",
+      "version": "0.1.1"
+    },
+    {
+      "name": "bilibili",
+      "url": "https://raw.githubusercontent.com/huyouming57-lab/MusicFree-Plugins-Johnson-Hu/main/plugins/bilibili.js",
+      "version": "4.5.1"
+    },
+    {
+      "name": "LRCLIB",
+      "url": "https://raw.githubusercontent.com/huyouming57-lab/MusicFree-Plugins-Johnson-Hu/main/plugins/LRCLIB.js",
+      "version": "3.1.1"
+    },
+    {
+      "name": "Doctor",
+      "url": "https://raw.githubusercontent.com/huyouming57-lab/MusicFree-Plugins-Johnson-Hu/main/plugins/MusicFreeDoctor.js",
+      "version": "1.0.3"
+    },
+    {
+      "name": "Youtube",
+      "url": "https://raw.githubusercontent.com/huyouming57-lab/MusicFree-Plugins-Johnson-Hu/main/plugins/Youtube.js",
+      "version": "4.5.1"
+    },
+    {
+      "name": "歌词千寻",
+      "url": "https://raw.githubusercontent.com/maotoumao/MusicFreePlugins/master/dist/geciqianxun/index.js",
+      "version": "0.0.0"
+    },
+    {
+      "name": "歌词网",
+      "url": "https://raw.githubusercontent.com/maotoumao/MusicFreePlugins/master/dist/geciwang/index.js",
+      "version": "0.0.0"
+    },
+    {
+      "name": "GD音乐台",
+      "url": "https://raw.githubusercontent.com/wlp20190201301-sudo/musicfree-gdmusic/main/gdmusic.js",
+      "version": "0.0.5"
+    },
+    {
+      "name": "快手",
+      "url": "https://raw.githubusercontent.com/yongfanlee-lang/starry-music-plugins/main/plugins/kuaishou.js",
+      "version": "0.0.2"
     }
   ]
 }
