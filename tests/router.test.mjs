@@ -994,3 +994,93 @@ test("按时长分组不改变同分的搜索顺序，也不改写输入", () =>
   assert.deepEqual(out.map(x => x.qqMid), ["B", "A"]);
   assert.equal(JSON.stringify(rows), before);
 });
+
+const sampleSong = { id: 22, name: "风", ar: [{ name: "甲" }], dt: 180000 };
+test("分类搜索：专辑能打开且保留曲序和路由字段", async () => {
+  const { plugin } = fixture(async cfg => {
+    if (cfg.url.includes("kuwo")) throw Error("offline");
+    if (cfg.url.includes("cloudsearch")) {
+      assert.equal(cfg.params.type, 10);
+      return { data: { result: { albums: [{ id: 7, name: "风之章", artist: { name: "甲" } }] } } };
+    }
+    return { data: { album: { songs: [sampleSong, { id: 3, name: "雪", duration: 80000 }] } } };
+  });
+  for (const type of ["album", "playlist", "artist"]) assert.ok(plugin.supportedSearchType.includes(type));
+  const [album] = (await plugin.search("风", 1, "album")).data;
+  assert.equal(album.artist, "甲");
+  const result = await plugin.getAlbumInfo(album, 1);
+  assert.deepEqual(result.musicList.map(x => x.wyId), ["22", "3"]);
+  assert.equal(result.musicList[0].duration, 180);
+  assert.equal(result.musicList[1].album, "风之章");
+  assert.equal((await plugin.getAlbumInfo(album, 2)).musicList.length, 0);
+});
+
+test("分类搜索：新旧歌单接口、分页补齐和原始顺序", async () => {
+  const { plugin } = fixture(async cfg => {
+    if (cfg.url.includes("kuwo")) return { data: {} };
+    if (cfg.url.includes("cloudsearch")) return { data: { result: { playlists: [{ id: 8, name: "合集" }] } } };
+    if (cfg.url.includes("playlist/detail")) return { data: { playlist: {
+      tracks: [sampleSong], trackIds: Array.from({ length: 22 }, (_, i) => ({ id: i + 1 }))
+    } } };
+    return { data: { songs: [{ ...sampleSong, id: 21 }] } };
+  });
+  for (const type of ["sheet", "playlist"]) {
+    const [sheet] = (await plugin.search("合集", 1, type)).data;
+    const method = type === "sheet" ? "getMusicSheetInfo" : "getPlaylistInfo";
+    const result = await plugin[method](sheet, 2);
+    assert.deepEqual(result.musicList.map(x => x.wyId), ["21", "22"]);
+    assert.ok(result.isEnd);
+  }
+});
+
+test("分类搜索：酷我歌手作品、专辑列表与单源失败", async () => {
+  const { plugin } = fixture(async cfg => {
+    if (!cfg.url.includes("kuwo")) throw Error("offline");
+    if (cfg.params.stype === "albumlist") return { data: { albumlist: [{ id: "9", name: "专辑" }] } };
+    if (cfg.params.stype === "artist2music") return { data: { musiclist: [{ musicrid: "MUSIC_33", name: "歌", duration: "61" }] } };
+    return { data: "{'abslist':[{'ARTISTID':'1','ARTIST':'甲'}],'TOTAL':'1'}" };
+  });
+  const [artist] = (await plugin.search("甲", 1, "artist")).data;
+  assert.equal(artist.name, "甲");
+  assert.equal((await plugin.getArtistWorks(artist, 1, "music")).data[0].kwRid, "33");
+  assert.equal((await plugin.getArtistWorks(artist, 1, "album")).data[0].title, "专辑");
+});
+
+test("分类搜索：网易歌手接口不可用时只展示本人专辑", async () => {
+  const { plugin } = fixture(async cfg => {
+    if (!cfg.url.includes("cloudsearch")) throw Error("unavailable");
+    return { data: { result: { albums: [
+      { id: 4, name: "作品", artists: [{ id: 12, name: "甲" }] },
+      { id: 5, name: "同名", artist: { id: 6, name: "乙" } },
+    ] } } };
+  });
+  const r = await plugin.getArtistWorks({ id: "wy_artist_12", name: "甲" }, 1, "album");
+  assert.deepEqual(r.data.map(x => x.title), ["作品"]);
+});
+
+test("分类搜索：跨源同号歌单独立，酷我翻页且不拿创建人当歌手", async () => {
+  const { plugin } = fixture(async cfg => {
+    if (cfg.url.includes("cloudsearch")) return { data: { result: { playlists: [{ id: 11, name: "同号" }] } } };
+    if (cfg.params.ft) return { data: { abslist: [{ playlistid: 11, name: "集", nickname: "创建人" }] } };
+    return { data: { total: 21, musiclist: [{ id: 20 + cfg.params.pn, name: "纯音乐" }] } };
+  });
+  const r = await plugin.search("合集", 1, "playlist");
+  assert.equal(new Set(r.data.map(x => x.id)).size, 2);
+  const last = await plugin.getPlaylistInfo(r.data.find(x => x.title === "集"), 2);
+  assert.equal(last.musicList[0].kwRid, "21");
+  assert.equal(last.musicList[0].artist, "");
+  assert.ok(last.isEnd);
+});
+
+test("分类搜索：专辑详情失败时仅接受唯一同名、同歌手且曲数一致的备用专辑", async () => {
+  const album = { id: "wy_album_1", title: "原神", artist: "HOYO-MiX", worksNum: 2 };
+  const { plugin } = fixture(async cfg => {
+    if (cfg.url.includes("163.com")) return { data: { code: -462 } };
+    if (cfg.params.ft) return { data: { albumlist: [{ id: 55, name: "原神", artist: "HOYO-MiX", musiccnt: "2" }] } };
+    return { data: { songnum: 2, musiclist: [{ name: "一", id: 1 }, { name: "二", id: 2 }] } };
+  });
+  assert.equal((await plugin.getAlbumInfo(album, 1)).musicList.length, 2);
+  for (const diff of [{ artist: "其他" }, { worksNum: 3 }]) {
+    assert.equal((await plugin.getAlbumInfo({ ...album, ...diff }, 1)).musicList.length, 0);
+  }
+});

@@ -8,7 +8,7 @@
 const axios = require("axios");
 
 const PLUGIN_PLATFORM = "聚合兜底路由";
-const PLUGIN_VERSION = "2.0.1";
+const PLUGIN_VERSION = "2.1.0";
 
 const DEFAULT_UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
@@ -1513,17 +1513,221 @@ async function getLyric(musicItem) {
   if (!known.qqMid) missing.qqMid = match.enriched.qqMid;
   return fetchLyrics(missing, deadline);
 }
+// 分类结果用来源和类型区分 ID。进入详情后恢复单曲 ID，继续走已有播放和歌词路由。
+const CATALOG_SIZE = 20;
+const WY_API = "https://music.163.com/api/";
+const KW_API = "https://search.kuwo.cn/r.s";
+const CATALOG_TYPES = { album: 10, artist: 100, playlist: 1000 };
+
+async function catalogGet(url, params) {
+  const res = await axios.get(url, {
+    params, timeout: SEARCH_SOURCE_TIMEOUT_MS,
+    headers: { "User-Agent": DEFAULT_UA, Referer: url.startsWith(WY_API) ? "https://music.163.com/" : "https://www.kuwo.cn/" },
+  });
+  if (typeof res.data !== "string") return res.data || {};
+  try {
+    return JSON.parse(res.data);
+  } catch (_) {
+    // 酷我部分接口使用单引号字符串，仅转换字符串，不执行响应。
+    const json = res.data.replace(/'((?:[^'\\]|\\.)*)'/g, (_, value) =>
+      '"' + value.replace(/\\'/g, "'").replace(/\\?"/g, '\\"') + '"'
+    );
+    return JSON.parse(json);
+  }
+}
+
+function artistsOf(list) {
+  return Array.isArray(list) ? list.map(x => x && stripHtml(x.name)).filter(Boolean).join("/") : "";
+}
+
+function catalogItems(source, type, rows) {
+  const data = [];
+  for (const x of rows) {
+    if (!x) continue;
+    const id = x.playlistid || x.albumid || x.ARTISTID || x.idStr || x.id;
+    const name = stripHtml(x.name || x.ARTIST);
+    if (!/^\d+$/.test(String(id)) || !name) continue;
+    const artwork = x.picUrl || x.coverImgUrl || x.hts_img || x.hts_pic || x.hts_PICPATH || x.img || x.pic || "";
+    const item = {
+      id: source + "_" + type + "_" + id, platform: PLUGIN_PLATFORM,
+      description: stripHtml(x.description || x.intro || x.info || x.desc || ""),
+    };
+    if (type === "artist") {
+      data.push({ ...item, name, avatar: artwork });
+    } else {
+      const artist = type === "playlist" ? (x.creator && x.creator.nickname) || x.nickname :
+        artistsOf(x.artists) || (x.artist && x.artist.name) || x.artist;
+      data.push({ ...item, title: name, artwork, artist: stripHtml(artist),
+        worksNum: Number(x.trackCount || x.size || x.musiccnt || x.songnum) || 0,
+        playCount: Number(x.playCount || x.playcnt) || 0 });
+    }
+  }
+  return data;
+}
+
+function ended(rows, page, total) {
+  return !rows.length || (Number(total) > 0 ? page * CATALOG_SIZE >= Number(total) : rows.length < CATALOG_SIZE);
+}
+
+async function catalogSearch(source, keyword, page, type, artistId) {
+  const wy = source === "wy";
+  const r = wy ? await catalogGet(WY_API + "cloudsearch/pc", {
+    s: keyword, type: CATALOG_TYPES[type], limit: CATALOG_SIZE, offset: (page - 1) * CATALOG_SIZE,
+  }) : await catalogGet(KW_API, {
+    all: keyword, ft: type, rn: CATALOG_SIZE, pn: page - 1, encoding: "utf8", rformat: "json",
+  });
+  const result = wy ? r.result || {} : r;
+  const rows = (wy ? result[type + "s"] : result.albumlist || result.abslist) || [];
+  const total = wy ? result[type + "Count"] : result.total || result.TOTAL;
+  const selected = artistId ? rows.filter(x => [x.artist].concat(x.artists || [])
+    .some(a => a && String(a.id) === artistId)) : rows;
+  return { data: catalogItems(source, type, selected), isEnd: ended(rows, page, total) };
+}
+
+async function searchCatalog(keyword, page, type) {
+  const results = await Promise.all(["wy", "kw"].map(source =>
+    catalogSearch(source, keyword, page, type).catch(() => ({ data: [], isEnd: true }))
+  ));
+  const data = [];
+  const seen = new Set();
+  for (let i = 0; i < CATALOG_SIZE; i++) {
+    for (const result of results) {
+      const item = result.data[i];
+      if (item && !seen.has(item.id)) {
+        seen.add(item.id);
+        data.push(item);
+      }
+    }
+  }
+  return { data, isEnd: results.every(x => x.isEnd) };
+}
+
+function catalogSongs(rows, source, parent) {
+  const used = new Set();
+  const musicList = [];
+  for (const x of rows) {
+    if (!x || !x.name) continue;
+    const id = String(x.musicrid || x.id || "").replace(/^MUSIC_/, "");
+    if (!/^\d+$/.test(id)) continue;
+    const wy = source === "wy";
+    const album = x.al || x.album || {};
+    const song = {
+      platform: PLUGIN_PLATFORM, title: stripHtml(x.name),
+      artist: (wy ? artistsOf(x.ar || x.artists) : stripHtml(x.artist).replace(/&/g, "/")) || parent.name || parent.artist || "",
+      album: stripHtml(typeof album === "string" ? album : album.name) || parent.title || "",
+      artwork: album.picUrl || x.picUrl || parent.artwork || "",
+      duration: Math.round((Number(x.dt || x.duration) || 0) / (wy ? 1000 : 1)),
+      [wy ? "wyId" : "kwRid"]: id,
+    };
+    song.id = recordingId(song, used);
+    musicList.push(song);
+  }
+  return musicList;
+}
+
+async function wyPlaylist(id, page) {
+  const r = await catalogGet(WY_API + "v6/playlist/detail", { id, n: CATALOG_SIZE, s: 0 });
+  const p = r.playlist || r.result || {};
+  const tracks = p.tracks || [];
+  const ids = (p.trackIds && p.trackIds.length ? p.trackIds : tracks).map(x => String(x.id));
+  const slice = ids.slice((page - 1) * CATALOG_SIZE, page * CATALOG_SIZE);
+  const byId = new Map(tracks.map(x => [String(x.id), x]));
+  const missing = slice.filter(x => /^\d+$/.test(x) && !byId.has(x));
+  if (missing.length) {
+    try {
+      const more = await catalogGet(WY_API + "song/detail", { ids: "[" + missing.join(",") + "]" });
+      for (const x of more.songs || []) byId.set(String(x.id), x);
+    } catch (_) { /* 仍返回已有曲目 */ }
+  }
+  return { rows: slice.map(x => byId.get(x)).filter(Boolean), total: ids.length };
+}
+
+async function browseCatalog(item, page, kind, type) {
+  const empty = { data: [], isEnd: true };
+  const match = /^(wy|kw)_(album|artist|playlist)_(\d+)$/.exec(item && item.id);
+  if (!match || match[2] !== kind || !["music", "album"].includes(type)) return empty;
+  const [, source, , id] = match;
+  const wy = source === "wy";
+  const limit = CATALOG_SIZE;
+  const offset = (page - 1) * limit;
+  let rows, total, isEnd;
+  if (wy && kind === "album") {
+    if (page > 1) return empty;
+    const r = await catalogGet(WY_API + "album/" + id, {}).catch(() => ({}));
+    rows = r.songs || (r.album && r.album.songs) || [];
+    if (!rows.length && item.title && item.artist) {
+      const alt = await catalogSearch("kw", item.title, 1, "album");
+      const matches = alt.data.filter(x =>
+        normalizeText(x.title) === normalizeText(item.title) &&
+        normalizeArtistKey(x.artist) === normalizeArtistKey(item.artist) &&
+        (!item.worksNum || x.worksNum === Number(item.worksNum))
+      );
+      if (matches.length === 1) {
+        const fallback = await browseCatalog(matches[0], 1, "album", "music");
+        if (fallback.isEnd && (!item.worksNum || fallback.data.length === Number(item.worksNum))) {
+          return fallback;
+        }
+      }
+    }
+    isEnd = true;
+  } else if (wy && kind === "playlist") {
+    ({ rows, total } = await wyPlaylist(id, page));
+  } else if (wy && type === "album") {
+    const r = await catalogGet(WY_API + "artist/albums/" + id, { limit, offset }).catch(() => ({}));
+    if (!Array.isArray(r.hotAlbums) && item.name) return catalogSearch("wy", item.name, page, "album", id);
+    rows = r.hotAlbums || [];
+    if (typeof r.more === "boolean") isEnd = !r.more;
+  } else if (wy) {
+    const r = await catalogGet(WY_API + "v1/artist/songs", { id, limit, offset, order: "hot" });
+    rows = r.songs || [];
+    total = r.total;
+    if (typeof r.more === "boolean") isEnd = !r.more;
+  } else {
+    const list = kind === "playlist";
+    const params = list ? { op: "getlistinfo", pid: id, encode: "utf8", keyset: "pl2012", identity: "kuwo" }
+      : kind === "album" ? { stype: "albuminfo", albumid: id }
+      : { stype: type === "album" ? "albumlist" : "artist2music", artistid: id };
+    const r = await catalogGet(list ? "https://nplserver.kuwo.cn/pl.svc" : KW_API,
+      { ...params, pn: page - 1, rn: limit, encoding: "utf8", rformat: "json" });
+    rows = r.albumlist || r.musiclist || [];
+    total = r.total || r.songnum;
+    if (kind === "album" && (!Number(total) || rows.length >= Number(total))) {
+      if (page > 1) return empty;
+      isEnd = true;
+    }
+  }
+  const data = type === "album" ? catalogItems(source, type, rows) :
+    catalogSongs(rows, source, kind === "playlist" ? {} : item);
+  return { data, isEnd: isEnd === undefined ? ended(rows, page, total) : isEnd };
+}
+
+function browse(item, page, kind, type = "music") {
+  return browseCatalog(item, Math.max(1, Math.floor(Number(page) || 1)), kind, type)
+    .catch(() => ({ data: [], isEnd: true }));
+}
+
+async function collectionInfo(item, page, kind) {
+  const result = await browse(item, page, kind);
+  return { musicList: result.data, isEnd: result.isEnd };
+}
+
+function getAlbumInfo(item, page) { return collectionInfo(item, page, "album"); }
+function getPlaylistInfo(item, page) { return collectionInfo(item, page, "playlist"); }
+function getArtistWorks(item, page, type) { return browse(item, page, "artist", type); }
+
 // ============== 插件核心入口 ==============
 
 async function search(query, page, type) {
-  if (type && type !== "music" && type !== "lyric") {
+  if (type === "sheet") type = "playlist";
+  if (type && !["music", "lyric", "album", "playlist", "artist"].includes(type)) {
     return { isEnd: true, data: [] };
   }
   const keyword = String(query || "").trim();
   if (!keyword) {
     return { isEnd: true, data: [] };
   }
-  const pageNum = Math.max(1, Number(page) || 1);
+  const pageNum = Math.max(1, Math.floor(Number(page) || 1));
+  if (CATALOG_TYPES[type]) return searchCatalog(keyword, pageNum, type);
 
   const [qqList, kwList, wyList] = await Promise.all([
     searchQQ(keyword, pageNum, 15),
@@ -1619,11 +1823,11 @@ module.exports = {
   author: "Codex Fallback Router",
   version: PLUGIN_VERSION,
   description:
-    "多源聚合自动兜底插件：并发搜索 QQ/酷我/网易并合并 ID，多路竞速 + 音频流探活 + 熔断 + 远程路由热更新 + B站音频终极保底",
+    "网易云/酷我专辑、歌手和歌单搜索；单曲并发搜索 QQ/酷我/网易并合并 ID，多路竞速 + 音频流探活 + 熔断 + 远程路由热更新 + B站音频终极保底",
   cacheControl: "no-cache",
   primaryKey: ["id"],
   defaultSearchType: "music",
-  supportedSearchType: ["music", "lyric"],
+  supportedSearchType: ["music", "album", "artist", "playlist", "lyric"],
   userVariables: [
     {
       key: "customRoutesUrl",
@@ -1652,6 +1856,10 @@ module.exports = {
     },
   ],
   search,
+  getAlbumInfo,
+  getPlaylistInfo,
+  getMusicSheetInfo: getPlaylistInfo,
+  getArtistWorks,
   getMediaSource,
   getMusicInfo,
   getLyric,
