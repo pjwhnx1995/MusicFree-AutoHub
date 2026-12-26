@@ -3,8 +3,8 @@
   "plugins": [
     {
       "name": "聚合兜底路由",
-      "version": "2.0.1",
-      "url": "https://raw.githubusercontent.com/pjwhnx1995/MusicFree-AutoHub/33b4a4ef65e4707ef353d6432a1ba2e57605e18f/plugins/fallback-router.js"
+      "version": "2.1.0",
+      "url": "https://raw.githubusercontent.com/pjwhnx1995/MusicFree-AutoHub/64775f9054c5c3fea55e7b2b5706fc560cd377a8/plugins/fallback-router.js"
     },
     {
       "name": "酷狗音乐",
