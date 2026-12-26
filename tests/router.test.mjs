@@ -35,7 +35,7 @@ function compileInMusicFreeSandbox(mockAxios, userVarsRef) {
   const factory = Function(
     "'use strict';return function(require,__musicfree_require,module,exports,console,env,URL,process){" +
       pluginSource +
-      "\nmodule.exports.__internals = {verifyAudioStream, pickBestBiliVideo, mergeSearchResults, loadActiveRoutes};" +
+      "\nmodule.exports.__internals = {verifyAudioStream, pickBestBiliVideo, mergeSearchResults, selectRecording, loadActiveRoutes};" +
       "\n}"
   )();
 
@@ -919,4 +919,78 @@ test("客户端订阅的插件仅导出 MusicFree 公共接口", () => {
   const mod = { exports: {} };
   Function("require", "module", "env", pluginSource)(() => createMockAxios(async () => ({})), mod, {});
   assert.equal(mod.exports.__internals, undefined);
+});
+
+const helpers = () => fixture(async () => ({})).plugin.__internals;
+const original = { title: "晴天", artist: "周杰伦", duration: 240, album: "叶惠美" };
+const studio = { ...original, qqMid: "A" };
+const alternate = { ...original, qqMid: "B", duration: 310, album: "巡演" };
+const unknown = { ...original, wyId: "1", duration: 0, album: "" };
+
+test("同录音在不同来源、顺序及插件重载下使用相同主键", () => {
+  const wy = { ...original, wyId: "1" };
+  const id = rows => helpers().mergeSearchResults(rows, "晴天")[0].id;
+  for (const rows of [[studio], [wy, studio], [studio, wy], [{ ...original, kwRid: "2" }]]) {
+    assert.equal(id(rows), id([wy]));
+  }
+  assert.notEqual(id([studio]), id([alternate]));
+  const merge = helpers().mergeSearchResults;
+  assert.equal(merge([wy], "")[0].id, merge([{ ...studio, duration: 241 }, wy], "")[0].id);
+});
+
+test("未知时长不随机归入任一版本，唯一专辑可以消歧", () => {
+  for (const rows of [[studio, alternate, unknown], [unknown, alternate, studio], [alternate, unknown, studio]]) {
+    const out = helpers().mergeSearchResults(rows, "晴天");
+    assert.equal(out.length, 3);
+    assert.equal(new Set(out.map(x => x.id)).size, 3);
+    assert.equal(out.find(x => x.wyId).qqMid, undefined);
+  }
+  const out = helpers().mergeSearchResults([studio, alternate, { ...unknown, album: "巡演" }], "");
+  assert.equal(out.find(x => x.wyId).qqMid, "B");
+});
+
+test("歌词及播放补搜不在不确定的版本间猜测", () => {
+  const pick = helpers().selectRecording;
+  assert.equal(pick(unknown, [studio, alternate]), null);
+  assert.equal(pick({ ...unknown, album: "巡演" }, [studio, alternate]), alternate);
+  assert.equal(pick(original, [alternate, studio]), studio);
+  assert.equal(pick(original, [{ ...alternate, duration: 0 }]), null);
+});
+
+test("短歌名须完整出现，支持书名号、作者和音质标注", () => {
+  const pick = helpers().pickBestBiliVideo;
+  const ok = (title, song) => !!pick([{ title, author: "周杰伦", duration: 240 }], song, "周杰伦", 240);
+  for (const title of ["晴天", "周杰伦 - 晴天", "周杰伦《晴天》", "雨过天晴", "晴天 周杰伦"]) {
+    assert.equal(ok(title, "晴"), false);
+  }
+  assert.equal(ok("周杰伦 - 夜曲 官方原版无损", "夜曲"), true);
+  assert.equal(ok("【无损】周杰伦《晴》", "晴"), true);
+  assert.equal(ok("晴天", "晴天"), true);
+  assert.equal(ok("夜曲集", "夜曲"), false);
+});
+
+test("同平台不同 ID 不互相覆盖，跨平台缺时长时主键不依赖来源", () => {
+  const a = { ...unknown, wyId: "2" };
+  const b = { ...unknown, wyId: undefined, qqMid: "C" };
+  const merge = helpers().mergeSearchResults;
+  assert.equal(merge([a], "")[0].id, helpers().mergeSearchResults([b], "")[0].id);
+  const out = merge([unknown, a], "");
+  assert.equal(out.length, 2);
+  assert.equal(new Set(out.map(x => x.id)).size, 2);
+  assert.deepEqual(out.map(x => x.wyId).sort(), ["1", "2"]);
+});
+
+test("短歌名不能只命中歌手名字或较长歌名，保留带分隔符的标题", () => {
+  const pick = helpers().pickBestBiliVideo;
+  const candidate = title => [{ title, author: "晴子", duration: 200 }];
+  assert.equal(pick(candidate("晴子 - 明天"), "晴", "晴子", 200), null);
+  assert.ok(pick(candidate("晴子 - 晴 | 官方"), "晴", "晴子", 200));
+});
+
+test("按时长分组不改变同分的搜索顺序，也不改写输入", () => {
+  const rows = [alternate, studio];
+  const before = JSON.stringify(rows);
+  const out = helpers().mergeSearchResults(rows, "晴天");
+  assert.deepEqual(out.map(x => x.qqMid), ["B", "A"]);
+  assert.equal(JSON.stringify(rows), before);
 });

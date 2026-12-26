@@ -8,7 +8,7 @@
 const axios = require("axios");
 
 const PLUGIN_PLATFORM = "聚合兜底路由";
-const PLUGIN_VERSION = "2.0.0";
+const PLUGIN_VERSION = "2.0.1";
 
 const DEFAULT_UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
@@ -147,6 +147,7 @@ const BUILTIN_ROUTES = [
 const state = {
   circuitMap: new Map(),
   matches: new Map(),
+  recordingIds: new Map(),
   remoteRoutesCache: { url: "", routes: [], disableBuiltin: false, retryAt: 0 },
   biliAnonCookie: { value: "", fetchedAt: 0 },
 };
@@ -719,21 +720,51 @@ async function searchBilibiliVideos(keyword, page, pageSize, timeoutMs) {
   }
 }
 
-function comparableDuration(a, b) {
-  if (!a || !b) return true;
-  return Math.abs(a - b) <= Math.max(6, Math.min(a, b) * 0.05);
+function seconds(item) {
+  const n = Number(item.duration);
+  return Number.isFinite(n) && n > 0 ? Math.max(1, Math.round(n)) : 0;
 }
 
-function matchingRecording(target, candidate) {
+function comparableDuration(a, b) {
+  return a > 0 && b > 0 && Math.abs(a - b) <= Math.max(6, Math.min(a, b) * 0.05);
+}
+
+// 搜索、歌词和播放使用同一套消歧规则。先比较有时长的版本，再处理缺失值。
+function selectRecording(target, candidates) {
   const title = normalizeText(target.title);
   const artist = normalizeArtistKey(target.artist);
-  return Boolean(
-    title &&
-    artist &&
-    title === normalizeText(candidate.title) &&
-    artist === normalizeArtistKey(candidate.artist) &&
-    comparableDuration(target.duration, candidate.duration)
+  if (!title || !artist) return null;
+  const duration = seconds(target);
+  const album = normalizeText(target.album);
+  let pool = candidates.filter(x =>
+    normalizeText(x.title) === title && normalizeArtistKey(x.artist) === artist &&
+    (!duration || !seconds(x) || comparableDuration(duration, seconds(x)))
   );
+  if (duration && pool.some(seconds)) pool = pool.filter(seconds);
+  const sameAlbum = x => album && normalizeText(x.album) === album;
+  if (pool.some(sameAlbum)) pool = pool.filter(sameAlbum);
+  if (duration && pool.some(seconds)) {
+    const distance = x => Math.abs(seconds(x) - duration);
+    const nearest = Math.min(...pool.map(distance));
+    pool = pool.filter(x => distance(x) === nearest);
+  } else if (album) {
+    pool = pool.filter(x => !normalizeText(x.album) || sameAlbum(x));
+  }
+  return pool.length === 1 ? pool[0] : null;
+}
+
+// 不把艺术家、音质说明或相邻汉字中的一个字误当作歌名。
+function hasShortTitle(videoTitle, title, artist) {
+  const raw = stripHtml(videoTitle).toLowerCase();
+  const fields = raw.split(/[《》〈〉「」【】\[\]()（）"'“”|｜:：,，、]+/);
+  return fields.some(field => {
+    const text = normalizeText(field);
+    if (text === title && text !== artist) return true;
+    const bare = text.replace(/^(?:官方|原版|无损|高清|高音质|音频|音质|hires|flac|mv|4k)+/, "")
+      .replace(/(?:官方|原版|无损|高清|高音质|音频|音质|hires|flac|mv|4k)+$/, "");
+    return [text, bare].some(value => value === title + artist ||
+      value === artist + title || (value === title && value !== artist));
+  });
 }
 
 function pickBestBiliVideo(videos, targetTitle, targetArtist, targetDuration) {
@@ -749,7 +780,8 @@ function pickBestBiliVideo(videos, targetTitle, targetArtist, targetDuration) {
   for (const v of videos) {
     // 过滤明显非单曲的短视频(<30s)或超长合集(>15分钟)
     if (v.duration > 0 && (v.duration < 30 || v.duration > 900)) continue;
-    if (!comparableDuration(v.duration, targetDuration)) continue;
+    if (v.duration && targetDuration && !comparableDuration(v.duration, targetDuration)) continue;
+    if (Array.from(normTitle).length <= 2 && !hasShortTitle(v.title, normTitle, normArtist)) continue;
     const vt = normalizeText(v.title);
     const va = normalizeText(v.author);
     if (!vt.includes(normTitle) || !(vt.includes(normArtist) || va === normArtist)) continue;
@@ -923,14 +955,58 @@ function computeMatchScore(item, rawKeyword) {
   return score;
 }
 
+// 来源只用于解析。新搜索的主键按录音信息生成，旧收藏不改写。
+// 六秒分组小于不同版本的最小时长差。跨组的微小偏差可通过共同来源 ID 复用。
+function recordingId(entry, used) {
+  const title = normalizeText(entry.title);
+  const artist = normalizeArtistKey(entry.artist);
+  const duration = seconds(entry);
+  const album = normalizeText(entry.album);
+  const base = [title, artist];
+  const aliases = ["qqMid", "wyId", "kwRid", "bvid"].filter(k => entry[k])
+    .map(k => JSON.stringify(base.concat(k, entry[k])));
+  const key = duration ? ["s", Math.round(duration / 6)] : ["album", album];
+  if (!artist || !title) key.push(aliases[0] || entry.title);
+  let id = "item_" + encodeURIComponent(JSON.stringify(base.concat(key)));
+  for (const alias of aliases) {
+    const prev = state.recordingIds.get(alias);
+    if (prev && !used.has(prev.id) && (comparableDuration(prev.duration, duration) ||
+        (!prev.duration && !duration && prev.album === album))) {
+      id = prev.id;
+      break;
+    }
+  }
+  if (used.has(id)) {
+    const distinct = id + "_" + encodeURIComponent(aliases[0] || String(used.size));
+    id = distinct;
+    for (let i = 2; used.has(id); i++) id = distinct + "_" + i;
+  }
+  used.add(id);
+  for (const alias of aliases) rememberBounded(state.recordingIds, alias, { id, duration, album });
+  return id;
+}
+
 function mergeSearchResults(rawItems, keyword) {
   const bucketMap = new Map();
-
-  for (const item of rawItems) {
-    if (!item || !item.title) continue;
-    const key = normalizeText(item.title) + "::" + normalizeArtistKey(item.artist);
+  const inputIndex = new Map(rawItems.map((x, i) => [x, i]));
+  const rank = new Map();
+  // 有时长的结果先建立版本集合，排序不修改上游数组。
+  const orderKey = x => JSON.stringify([normalizeText(x.album), x.qqMid, x.wyId, x.kwRid, x.bvid]);
+  const rows = rawItems.filter(x => x && x.title).sort((a, b) => {
+    const byDuration = Number(!seconds(a)) - Number(!seconds(b)) || seconds(a) - seconds(b);
+    if (byDuration) return byDuration;
+    const left = orderKey(a);
+    const right = orderKey(b);
+    return left < right ? -1 : left > right ? 1 : 0;
+  });
+  for (const item of rows) {
+    const key = JSON.stringify([normalizeText(item.title), normalizeArtistKey(item.artist)]);
     const versions = bucketMap.get(key) || [];
-    let merged = versions.find((candidate) => comparableDuration(candidate.duration, item.duration));
+    let merged = selectRecording(item, versions);
+    // 不能把同一平台的两个曲目 ID 写进同一个槽位。
+    if (merged && ["qqMid", "qqId", "wyId", "kwRid", "bvid", "aid"].some(
+      k => item[k] && merged[k] && String(item[k]) !== String(merged[k])
+    )) merged = null;
     if (!merged) {
       merged = {
         id: "",
@@ -938,7 +1014,7 @@ function mergeSearchResults(rawItems, keyword) {
         artist: item.artist || "",
         album: item.album || "",
         artwork: item.artwork || "",
-        duration: item.duration || 0,
+        duration: seconds(item),
         qqMid: item.qqMid,
         qqId: item.qqId,
         kwRid: item.kwRid,
@@ -957,27 +1033,23 @@ function mergeSearchResults(rawItems, keyword) {
       if (!merged.aid && item.aid) merged.aid = item.aid;
       if (!merged.artwork && item.artwork) merged.artwork = item.artwork;
       if (!merged.album && item.album) merged.album = item.album;
-      if (!merged.duration && item.duration) merged.duration = item.duration;
       if (!merged.artist && item.artist) merged.artist = item.artist;
     }
+    rank.set(merged, Math.min(rank.has(merged) ? rank.get(merged) : Infinity, inputIndex.get(item)));
   }
 
   const recordings = [];
   for (const versions of bucketMap.values()) recordings.push(...versions);
+  const used = new Set();
   const list = recordings.map((entry) => {
-    const stableId =
-      (entry.qqMid ? "qq_" + entry.qqMid : "") ||
-      (entry.wyId ? "wy_" + entry.wyId : "") ||
-      (entry.kwRid ? "kw_" + entry.kwRid : "") ||
-      (entry.bvid ? "bili_" + entry.bvid : "item_" + normalizeText(entry.title));
-    entry.id = stableId;
+    entry.id = recordingId(entry, used);
     return {
       entry,
       score: computeMatchScore(entry, keyword),
     };
   });
 
-  list.sort((a, b) => b.score - a.score);
+  list.sort((a, b) => b.score - a.score || rank.get(a.entry) - rank.get(b.entry));
   return list.map((x) => x.entry);
 }
 
@@ -1285,7 +1357,8 @@ function matchKey(item) {
     item.id || "",
     normalizeText(item.title),
     normalizeArtistKey(item.artist),
-    item.duration || 0,
+    normalizeText(item.album),
+    seconds(item),
   ]);
 }
 
@@ -1336,10 +1409,7 @@ async function enrichMissingPlatformIds(musicItem, deadline, lyricsOnly) {
     pending.push(
       beforeDeadline(searchFn(query, 1, 5, end), end).then((list) => {
         if (!list || Date.now() >= deadline) return;
-        const candidates = list.filter((candidate) => matchingRecording(musicItem, candidate));
-        const distance = (item) => Math.abs((item.duration || 0) - (musicItem.duration || 0));
-        candidates.sort((a, b) => distance(a) - distance(b));
-        const best = candidates[0];
+        const best = selectRecording(musicItem, list.filter(x => x[field]));
         if (!best || !best[field]) return;
         enriched[field] = best[field];
         if (platform === "qq" && best.qqId) enriched.qqId = best.qqId;
