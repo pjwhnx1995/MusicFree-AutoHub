@@ -1,6 +1,7 @@
 {
   "subscriptions": [
-    "https://raw.githubusercontent.com/maotoumao/MusicFreePlugins/master/plugins.json"
+    "https://raw.githubusercontent.com/maotoumao/MusicFreePlugins/master/plugins.json",
+    "https://music.nairocy.com/plugins.json"
   ],
   "plugins": [
     "https://raw.githubusercontent.com/maotoumao/MusicFreePlugins/master/dist/geciwang/index.js",
@@ -8,6 +9,8 @@
   ],
   "approved": [],
   "ignored": [],
-  "extraHosts": [],
+  "extraHosts": [
+    "music.nairocy.com"
+  ],
   "discover": true
 }
