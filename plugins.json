@@ -60,6 +60,21 @@
       "name": "快手",
       "url": "https://raw.githubusercontent.com/yongfanlee-lang/starry-music-plugins/main/plugins/kuaishou.js",
       "version": "0.0.2"
+    },
+    {
+      "name": "温哔哩",
+      "url": "https://music.nairocy.com/file/%E6%B8%A9%E5%93%94%E5%93%A9.js",
+      "version": "0.1.2"
+    },
+    {
+      "name": "猫耳FM",
+      "url": "https://music.nairocy.com/file/%E7%8C%AB%E8%80%B3FM.js",
+      "version": "0.1.4"
+    },
+    {
+      "name": "网易专辑",
+      "url": "https://music.nairocy.com/file/%E7%BD%91%E6%98%93%E4%B8%93%E8%BE%91.js",
+      "version": "0.0.1"
     }
   ]
 }
