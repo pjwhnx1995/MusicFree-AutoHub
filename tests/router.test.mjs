@@ -1084,3 +1084,109 @@ test("分类搜索：专辑详情失败时仅接受唯一同名、同歌手且�
     assert.equal((await plugin.getAlbumInfo({ ...album, ...diff }, 1)).musicList.length, 0);
   }
 });
+
+function qqResult(data) { return { data: { code: 0, req_0: { code: 0, data } } }; }
+
+test("扩展目录：QQ 三分类、歌手两种作品和曲目来源", async () => {
+  const { plugin } = fixture(async cfg => {
+    if (!cfg.url.includes("musicu")) throw Error("offline");
+    const { method, param } = cfg.data.req_0;
+    if (method.includes("Search")) {
+      const key = ["", "singer", "album", "songlist"][param.search_type];
+      return qqResult({ body: { [key]: { list: [{ singerName: "甲", singerMID: "S1", albumMID: "A1",
+        albumName: "风", dissid: "32", dissname: "风歌单", nickname: "乙" }] } } });
+    }
+    if (method === "GetAlbumList") return qqResult({ albumList: [{ albumMid: "A1", albumName: "风" }] });
+    const song = { id: 233, mid: "Q1", name: "夏", interval: 123, singer: [{ name: "甲" }] };
+    if (param.disstid === 32) return qqResult({ songlist: [song], dirinfo: { songnum: 1 } });
+    if (param.singerMid === "S1" || param.albumMid === "A1") return qqResult({ songList: [{ songInfo: song }] });
+    throw Error("bad params");
+  });
+  const find = async type => (await plugin.search("风", 1, type)).data[0];
+  const artist = await find("artist");
+  assert.equal(artist.name, "甲");
+  assert.equal((await plugin.getArtistWorks(artist, 1, "album")).data[0].title, "风");
+  assert.equal((await plugin.getArtistWorks(artist, 1, "music")).data[0].qqId, "233");
+  assert.equal((await plugin.getAlbumInfo(await find("album"), 1)).musicList[0].qqMid, "Q1");
+  assert.equal((await plugin.getPlaylistInfo(await find("playlist"), 1)).musicList[0].duration, 123);
+});
+
+test("扩展目录：B站分P独立、UP主作品、歌单不发B站请求", async () => {
+  const calls = [];
+  const { plugin } = fixture(async cfg => {
+    if (!cfg.url.includes("bilibili")) throw Error("offline");
+    calls.push(cfg.url);
+    const v = { bvid: "BVdemo", title: "<em>原神</em>", author: "甲", mid: 9, duration: "2:03" };
+    let data;
+    if (cfg.url.includes("/view")) data = { pages: [{ cid: 11, part: "一" }, { cid: 12, part: "二" }] };
+    else if (cfg.url.includes("/space/")) data = { list: { vlist: [v] }, page: { count: 1 } };
+    else data = { result: cfg.params.search_type === "bili_user" ? [{ mid: 9, uname: "甲" }] : [v] };
+    return { data: { code: 0, data } };
+  }, { biliCookie: "mock" });
+  await plugin.search("甲", 1, "playlist");
+  assert.equal(calls.length, 0);
+  const [album] = (await plugin.search("原神", 1, "album")).data;
+  const songs = (await plugin.getAlbumInfo(album, 1)).musicList;
+  assert.deepEqual(songs.map(x => x.cid), [11, 12]);
+  assert.notEqual(songs[0].id, songs[1].id);
+  assert.equal(songs[1].bvid, "BVdemo");
+  const [up] = (await plugin.search("甲", 1, "artist")).data;
+  assert.equal((await plugin.getArtistWorks(up, 1, "album")).data[0].id, album.id);
+  assert.equal((await plugin.getArtistWorks(up, 1, "music")).data[0].duration, 123);
+});
+
+test("扩展目录：跨源同专辑保留备用入口，现场版、不同曲数独立", async () => {
+  const { plugin } = fixture(async cfg => {
+    if (cfg.url.includes("cloudsearch")) return { data: { result: { albums: [
+      { id: 1, name: "夏", size: 1, artist: { name: "甲" } }] } } };
+    if (!cfg.url.includes("kuwo")) throw Error("offline");
+    if (cfg.params.ft) return { data: { albumlist: [
+      { id: 2, name: "夏", artist: "甲", musiccnt: 1 }, { id: 3, name: "夏 (Live)", artist: "甲", musiccnt: 1 },
+      { id: 4, name: "夏", artist: "甲", musiccnt: 3 }] } };
+    return { data: { songnum: 1, musiclist: [{ id: 5, name: "夏" }] } };
+  });
+  const r = await plugin.search("夏", 1, "album");
+  assert.equal(r.data.length, 3);
+  assert.equal((await plugin.getAlbumInfo(r.data[0], 1)).musicList[0].kwRid, "5");
+});
+
+test("扩展目录：跨页同歌手不重复，第一页刷新不沿用旧查询", async () => {
+  const { plugin } = fixture(async cfg => {
+    if (cfg.url.includes("cloudsearch")) return { data: { result: { artists: cfg.params.offset ? [] :
+      [{ id: 1, name: "HOYO-MiX" }], artistCount: 1 } } };
+    if (cfg.url.includes("kuwo")) return { data: { abslist: cfg.params.pn ?
+      [{ ARTISTID: 2, ARTIST: "HOYO-MiX" }, { ARTISTID: 3, ARTIST: "乙" }] :
+      [{ ARTISTID: 4, ARTIST: "甲" }], TOTAL: 22 } };
+    throw Error("offline");
+  });
+  const search = async page => (await plugin.search("原神", page, "artist")).data.map(x => x.name);
+  assert.deepEqual(await search(1), ["HOYO-MiX", "甲"]);
+  assert.deepEqual(await search(2), ["乙"]);
+  assert.deepEqual(await search(2), ["乙"]);
+  assert.deepEqual(await search(1), ["HOYO-MiX", "甲"]);
+});
+
+test("扩展目录：QQ歌单备用格式、同名不同创建者分别保留", async () => {
+  const { plugin } = fixture(async cfg => {
+    if (cfg.url.includes("cloudsearch")) return { data: { result: { playlists: [
+      { id: 1, name: "收藏", creator: { nickname: "甲" }, trackCount: 50 }] } } };
+    if (!cfg.url.includes("musicu")) throw Error("offline");
+    if (cfg.data.req_0.method.endsWith("Desktop")) return qqResult({ body: {} });
+    return qqResult({ body: { item_songlist: [
+      { tid: 5, title: "收藏", song_cnt: 50, nickname: "甲" },
+      { tid: 6, title: "收藏", song_cnt: 50, nickname: "乙" }] } });
+  });
+  const r = await plugin.search("收藏", 1, "playlist");
+  assert.deepEqual(r.data.map(x => x.artist), ["甲", "乙"]);
+  assert.equal(r.data[0].catalogAlternates[0].id, "qq_playlist_5");
+});
+
+test("扩展目录：UP 主空间不可用时只接受相同 mid 的投稿", async () => {
+  const { plugin } = fixture(async cfg => {
+    if (!cfg.url.includes("search/type")) throw Error("offline");
+    return { data: { data: { result: [{ mid: 42, bvid: "BVyes", title: "作品" },
+      { mid: 99, bvid: "BVno", title: "同名" }] } } };
+  }, { biliCookie: "mock" });
+  const r = await plugin.getArtistWorks({id:"bili_artist_42", name:"甲"}, 1, "music");
+  assert.deepEqual(r.data.map(x => x.bvid), ["BVyes"]);
+});

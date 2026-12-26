@@ -8,7 +8,7 @@
 const axios = require("axios");
 
 const PLUGIN_PLATFORM = "聚合兜底路由";
-const PLUGIN_VERSION = "2.1.0";
+const PLUGIN_VERSION = "2.2.0";
 
 const DEFAULT_UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
@@ -1584,21 +1584,259 @@ async function catalogSearch(source, keyword, page, type, artistId) {
   return { data: catalogItems(source, type, selected), isEnd: ended(rows, page, total) };
 }
 
-async function searchCatalog(keyword, page, type) {
-  const results = await Promise.all(["wy", "kw"].map(source =>
-    catalogSearch(source, keyword, page, type).catch(() => ({ data: [], isEnd: true }))
-  ));
+function emptyCatalog() { return { data: [], isEnd: true }; }
+
+function coverUrl(value) {
+  const url = String(value || "").replace(/^\/\//, "https://");
+  return isValidHttpUrl(url) ? url.replace(/^http:/, "https:") : "";
+}
+
+async function qqRequest(moduleName, method, param, timeout = SEARCH_SOURCE_TIMEOUT_MS) {
+  const res = await axios.post("https://u.y.qq.com/cgi-bin/musicu.fcg", {
+    comm: { ct: 24, cv: 0 }, req_0: { module: moduleName, method, param },
+  }, { headers: { Referer: "https://y.qq.com/", "User-Agent": DEFAULT_UA,
+    "Content-Type": "application/json" }, timeout });
+  const req = res.data && res.data.req_0;
+  if (!req || Number(req.code) || !req.data) throw Error("QQ Music catalog unavailable");
+  return req.data;
+}
+
+function qqCover(mid, artist) {
+  return mid ? "https://y.gtimg.cn/music/photo_new/" + (artist ? "T001" : "T002") +
+    "R300x300M000" + mid + ".jpg" : "";
+}
+
+function qqItems(type, rows) {
+  const items = [];
+  for (const x of rows) {
+    if (!x) continue;
+    const artist = type === "artist";
+    const list = type === "playlist";
+    const key = list ? x.dissid || x.tid || x.id :
+      artist ? x.singerMID || x.singerMid || x.singer_mid || x.mid :
+        x.albumMID || x.albumMid || x.albummid || x.mid;
+    if (!key || !(list ? /^\d+$/ : /^[a-zA-Z0-9]+$/).test(key)) continue;
+    const title = stripHtml((list ? x.dissname || x.dirName : artist ? x.singerName || x.singer_name : x.albumName) ||
+      x.name || x.title);
+    if (!title) continue;
+    const id = "qq_" + type + "_" + key;
+    const artwork = coverUrl(x.pic || x.singerPic || x.albumPic || x.picurl || x.logo || x.cover || x.picUrl)
+      || (list ? "" : qqCover(key, artist));
+    const base = { platform: PLUGIN_PLATFORM, id, description: stripHtml(x.desc || x.description) };
+    if (artist) items.push({ ...base, name: title, avatar: artwork });
+    else items.push({ ...base, title, artwork,
+      artist: stripHtml(list ? x.nickname || x.creator_name : artistsOf(x.singer_list || x.singer) ||
+        x.singerName || (typeof x.singer === "string" ? x.singer : "")),
+      worksNum: Number(x.songnum || x.songNum || x.song_cnt || x.totalNum) || 0,
+      playCount: Number(x.listennum || x.play_cnt) || 0 });
+  }
+  return items;
+}
+
+async function qqCatalog(keyword, page, type) {
+  const field = { artist: "singer", album: "album", playlist: "songlist" }[type];
+  const searchType = { artist: 1, album: 2, playlist: 3 }[type];
+  const deadline = Date.now() + SEARCH_SOURCE_TIMEOUT_MS;
+  const r = await qqRequest("music.search.SearchCgiService", "DoSearchForQQMusicDesktop", {
+    query: keyword, page_num: page, num_per_page: CATALOG_SIZE, search_type: searchType,
+  }, 2100).catch(() => ({}));
+  const body = r.body || {};
+  const group = body[field] || body["item_" + field] || [];
+  const rows = group.list || group;
+  const data = qqItems(type, rows);
+  if (!data.length && type === "playlist") {
+    const mobile = await qqRequest("music.search.SearchCgiService", "DoSearchForQQMusicMobile", {
+      query: keyword, page_num: page, num_per_page: CATALOG_SIZE, search_type: searchType,
+      highlight: 0, grp: true,
+    }, requestTimeout(deadline, SEARCH_SOURCE_TIMEOUT_MS));
+    const playlists = getByPath(mobile, "body.item_songlist") || [];
+    return { data: qqItems(type, playlists), isEnd: Number(getByPath(mobile, "meta.nextpage")) === -1 ||
+      ended(playlists, page, getByPath(mobile, "meta.sum")) };
+  }
+  if (data.length || page > 1) {
+    return { data, isEnd: !data.length || (r.meta && Number(r.meta.nextpage) === -1) ||
+      ended(rows, page, r.meta && r.meta.sum) };
+  }
+  // 搜索建议只提供一页，不能作为第二页重复展示。
+  const res = await axios.get("https://c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg", {
+    params: { format: "json", key: keyword }, timeout: requestTimeout(deadline, SEARCH_SOURCE_TIMEOUT_MS),
+    headers: { Referer: "https://y.qq.com/", "User-Agent": DEFAULT_UA },
+  });
+  return { data: qqItems(type, getByPath(res.data, "data." + field + ".itemlist") || []), isEnd: true };
+}
+
+async function qqBrowse(item, id, kind, page, type) {
+  const num = CATALOG_SIZE;
+  const begin = (page - 1) * num;
+  let r;
+  if (kind === "playlist") {
+    if (!/^\d+$/.test(id) || !Number.isSafeInteger(Number(id))) return emptyCatalog();
+    r = await qqRequest("music.srfDissInfo.aiDissInfo", "uniform_get_Dissinfo",
+      { disstid: Number(id), song_begin: begin, song_num: num, onlysonglist: 1 });
+  } else if (kind === "album") {
+    r = await qqRequest("music.musichallAlbum.AlbumSongList", "GetAlbumSongList",
+      { albumMid: id, begin, num, order: 2 });
+  } else if (type === "album") {
+    r = await qqRequest("music.musichallAlbum.AlbumListServer", "GetAlbumList",
+      { singerMid: id, begin, num, order: 0 });
+    const albums = r.albumList || [];
+    return { data: qqItems("album", albums), isEnd: ended(albums, page, r.total) };
+  } else {
+    r = await qqRequest("musichall.song_list_server", "GetSingerSongList",
+      { singerMid: id, begin, num, order: 1 });
+  }
+  const rows = r.songList || r.songlist || [];
   const data = [];
-  const seen = new Set();
-  for (let i = 0; i < CATALOG_SIZE; i++) {
-    for (const result of results) {
-      const item = result.data[i];
-      if (item && !seen.has(item.id)) {
-        seen.add(item.id);
-        data.push(item);
-      }
+  const used = new Set();
+  for (const row of rows) {
+    const x = row && (row.songInfo || row);
+    if (!x || !x.mid || !(x.name || x.title)) continue;
+    const song = { platform: PLUGIN_PLATFORM, qqMid: String(x.mid), qqId: x.id ? String(x.id) : undefined,
+      title: stripHtml(x.name || x.title), artist: artistsOf(x.singer) || item.name || "",
+      album: stripHtml(x.album && x.album.name) || (kind === "album" ? item.title : ""),
+      duration: Number(x.interval) || 0, artwork: qqCover(x.album && x.album.mid) || item.artwork || "" };
+    song.id = recordingId(song, used);
+    data.push(song);
+  }
+  return { data, isEnd: ended(rows, page, r.totalNum || (r.dirinfo && r.dirinfo.songnum)) };
+}
+
+async function biliCatalogGet(path, params, referer) {
+  const deadline = Date.now() + SEARCH_SOURCE_TIMEOUT_MS;
+  const cookie = await getBiliCookie(1400);
+  const res = await axios.get("https://api.bilibili.com/x/" + path, {
+    params, headers: { "User-Agent": DEFAULT_UA, Referer: referer || "https://search.bilibili.com/", Cookie: cookie },
+    timeout: requestTimeout(deadline, SEARCH_SOURCE_TIMEOUT_MS),
+  });
+  if (!res.data || Number(res.data.code) || !res.data.data) throw Error("Bilibili catalog unavailable");
+  return res.data.data;
+}
+
+function biliVideo(x, type, author) {
+  if (!x || !/^BV[a-zA-Z0-9]+$/.test(x.bvid) || !x.title) return null;
+  return { platform: PLUGIN_PLATFORM, id: (type === "album" ? "bili_album_" : "bili_") + x.bvid,
+    bvid: x.bvid, aid: x.aid, title: stripHtml(x.title), artist: stripHtml(x.author || author),
+    artwork: coverUrl(x.pic), duration: parseBiliDuration(x.duration || x.length) };
+}
+
+async function biliCatalog(keyword, page, type) {
+  const artist = type === "artist";
+  const r = await biliCatalogGet("web-interface/search/type", {
+    search_type: artist ? "bili_user" : "video", keyword, page, page_size: CATALOG_SIZE, platform: "pc",
+  });
+  const rows = r.result || [];
+  const data = artist ? rows.filter(x => x && x.uname && /^\d+$/.test(x.mid)).map(x => ({
+    platform: PLUGIN_PLATFORM, id: "bili_artist_" + x.mid, name: stripHtml(x.uname),
+    avatar: coverUrl(x.upic), description: stripHtml(x.usign), fans: Number(x.fans) || 0,
+  })) : rows.map(x => biliVideo(x, "album")).filter(Boolean);
+  return { data, isEnd: r.numPages ? page >= r.numPages : ended(rows, page, r.numResults) };
+}
+
+async function biliBrowse(item, id, kind, page, type) {
+  if (kind === "album" && /^BV[a-zA-Z0-9]+$/.test(id) && page === 1) {
+    const v = await biliCatalogGet("web-interface/view", { bvid: id }, "https://www.bilibili.com/video/" + id);
+    const parts = v.pages || [];
+    return { isEnd: true, data: parts.filter(p => p && p.cid).map(p => ({
+      platform: PLUGIN_PLATFORM, id: "bili_" + id + "_" + p.cid, bvid: id, aid: v.aid || item.aid,
+      cid: p.cid, album: item.title, artist: item.artist, artwork: item.artwork,
+      title: parts.length > 1 ? stripHtml(p.part) || item.title : item.title,
+      duration: parseBiliDuration(p.duration || (parts.length === 1 ? item.duration : 0)),
+    })) };
+  }
+  if (kind !== "artist" || !/^\d+$/.test(id)) return emptyCatalog();
+  const r = await biliCatalogGet("space/arc/search", {
+    mid: id, pn: page, ps: CATALOG_SIZE, order: "pubdate",
+  }, "https://space.bilibili.com/" + id + "/video").catch(() => null);
+  if (!getByPath(r, "list.vlist") && item.name) {
+    // 按作者名搜出的同名投稿不能用名字认领，必须核对 UID。
+    const videos = await biliCatalogGet("web-interface/search/type", {
+      search_type: "video", keyword: item.name, page, page_size: CATALOG_SIZE, platform: "pc",
+    });
+    const found = videos.result || [];
+    const data = found.filter(x => String(x.mid) === id).map(x => biliVideo(x, type, item.name)).filter(Boolean);
+    return { data, isEnd: !data.length || ended(found, page, videos.numResults) };
+  }
+  const rows = getByPath(r, "list.vlist") || [];
+  return { data: rows.filter(x => !x.mid || String(x.mid) === id)
+    .map(x => biliVideo(x, type, item.name)).filter(Boolean),
+    isEnd: ended(rows, page, r.page && r.page.count) };
+}
+
+// 仅在不同来源之间合并。保留括号、版本号和标点，避免 Live、伴奏或重制版串台。
+function catalogKey(item, type) {
+  const clean = v => stripHtml(v).toLowerCase().replace(/\s+/g, " ").trim();
+  if (type === "artist") return clean(item.name);
+  const title = clean(item.title);
+  const credit = type === "playlist" ? clean(item.artist) : normalizeArtistKey(item.artist);
+  if (!title || !credit || (type === "playlist" && !item.worksNum)) return "";
+  return JSON.stringify([title, credit, type === "playlist" ? item.worksNum : 0]);
+}
+
+function sameCatalogItem(a, b, type) {
+  const key = catalogKey(a, type);
+  if (!key || key !== catalogKey(b, type)) return false;
+  if (type !== "album") return true;
+  if (a.worksNum && b.worksNum && a.worksNum !== b.worksNum) return false;
+  return !a.date || !b.date || a.date === b.date;
+}
+
+function mergeCatalog(rows, type) {
+  const out = [];
+  const ids = new Set();
+  for (const x of rows) {
+    if (!x || ids.has(x.id)) continue;
+    ids.add(x.id);
+    const source = x.id.split("_")[0];
+    const matches = out.filter(y => [y].concat(y.catalogAlternates || []).every(z =>
+      !z.id.startsWith(source + "_") && sameCatalogItem(z, x, type)));
+    if (matches.length !== 1) out.push({ ...x });
+    else {
+      const primary = matches[0];
+      primary.catalogAlternates = (primary.catalogAlternates || []).concat(x);
     }
   }
+  return out;
+}
+
+// 同一次翻页最多保留 8 个查询的最近 10 页。重复加载同一页不与自己去重。
+const catalogHistory = new Map();
+function catalogSession(keyword, page, type) {
+  const key = JSON.stringify([keyword, type]);
+  if (page === 1 || !catalogHistory.has(key)) {
+    catalogHistory.delete(key);
+    if (catalogHistory.size >= 8) catalogHistory.delete(catalogHistory.keys().next().value);
+    catalogHistory.set(key, new Map());
+  }
+  return catalogHistory.get(key);
+}
+
+async function searchCatalog(keyword, page, type) {
+  const history = catalogSession(keyword, page, type);
+  const jobs = ["wy", "kw"].map(s => catalogSearch(s, keyword, page, type));
+  jobs.push(qqCatalog(keyword, page, type));
+  if (type !== "playlist") jobs.push(biliCatalog(keyword, page, type));
+  const results = await Promise.all(jobs.map(job => job.catch(emptyCatalog)));
+  const rows = [];
+  for (let i = 0; i < CATALOG_SIZE; i++) {
+    for (const result of results) if (result.data[i]) rows.push(result.data[i]);
+  }
+  const previous = new Map();
+  for (const [pn, items] of history) {
+    if (pn >= page) continue;
+    for (const prior of items) {
+      const key = catalogKey(prior, type);
+      if (!previous.has(key)) previous.set(key, []);
+      previous.get(key).push(prior);
+    }
+  }
+  const data = mergeCatalog(rows, type).filter(item => {
+    const group = previous.get(catalogKey(item, type)) || [];
+    return !group.some(old => old.id === item.id ||
+      (old.id.split("_")[0] !== item.id.split("_")[0] && sameCatalogItem(old, item, type)));
+  });
+  history.set(page, data.map(({id, name, title, artist, worksNum, date}) =>
+    ({id, name, title, artist, worksNum, date})));
+  if (history.size > 10) history.delete(history.keys().next().value);
   return { data, isEnd: results.every(x => x.isEnd) };
 }
 
@@ -1644,6 +1882,11 @@ async function wyPlaylist(id, page) {
 
 async function browseCatalog(item, page, kind, type) {
   const empty = { data: [], isEnd: true };
+  const extra = /^(qq|bili)_(album|artist|playlist)_([a-zA-Z0-9]+)$/.exec(item && item.id);
+  if (extra && extra[2] === kind && ["album", "music"].includes(type)) {
+    const fn = extra[1] === "qq" ? qqBrowse : biliBrowse;
+    return fn(item, extra[3], kind, page, type);
+  }
   const match = /^(wy|kw)_(album|artist|playlist)_(\d+)$/.exec(item && item.id);
   if (!match || match[2] !== kind || !["music", "album"].includes(type)) return empty;
   const [, source, , id] = match;
@@ -1655,7 +1898,7 @@ async function browseCatalog(item, page, kind, type) {
     if (page > 1) return empty;
     const r = await catalogGet(WY_API + "album/" + id, {}).catch(() => ({}));
     rows = r.songs || (r.album && r.album.songs) || [];
-    if (!rows.length && item.title && item.artist) {
+    if (!rows.length && !item.catalogAlternates && item.title && item.artist) {
       const alt = await catalogSearch("kw", item.title, 1, "album");
       const matches = alt.data.filter(x =>
         normalizeText(x.title) === normalizeText(item.title) &&
@@ -1701,9 +1944,24 @@ async function browseCatalog(item, page, kind, type) {
   return { data, isEnd: isEnd === undefined ? ended(rows, page, total) : isEnd };
 }
 
-function browse(item, page, kind, type = "music") {
-  return browseCatalog(item, Math.max(1, Math.floor(Number(page) || 1)), kind, type)
-    .catch(() => ({ data: [], isEnd: true }));
+// 只在第一页选择来源。后续请求沿用同一来源的分页方式，避免整张专辑又出现一遍。
+const selectedCatalogSources = new Map();
+async function browse(item, page, kind, type = "music") {
+  if (!item || !item.id) return emptyCatalog();
+  const pn = Math.max(1, Math.floor(Number(page) || 1));
+  const key = JSON.stringify([item.id, kind, type]);
+  const choices = [item].concat(Array.isArray(item.catalogAlternates) ?
+    item.catalogAlternates.filter(x => x && sameCatalogItem(item, x, kind)).slice(0, 3) : []);
+  const load = candidate => browseCatalog(candidate, pn, kind, type).catch(emptyCatalog);
+  if (pn > 1) return load(choices.find(x => x.id === selectedCatalogSources.get(key)) || item);
+  selectedCatalogSources.delete(key);
+  const result = await load(item);
+  if (result.data.length || choices.length === 1) return result;
+  const backups = await Promise.all(choices.slice(1).map(load));
+  const found = backups.findIndex(x => x.data.length);
+  if (found < 0) return result;
+  rememberBounded(selectedCatalogSources, key, choices[found + 1].id);
+  return backups[found];
 }
 
 async function collectionInfo(item, page, kind) {
@@ -1823,7 +2081,7 @@ module.exports = {
   author: "Codex Fallback Router",
   version: PLUGIN_VERSION,
   description:
-    "网易云/酷我专辑、歌手和歌单搜索；单曲并发搜索 QQ/酷我/网易并合并 ID，多路竞速 + 音频流探活 + 熔断 + 远程路由热更新 + B站音频终极保底",
+    "网易云/酷我/QQ音乐分类搜索，B站视频专辑及UP主，跨源去重；单曲并发搜索 QQ/酷我/网易并合并 ID，多路竞速 + 音频流探活 + 熔断 + 远程路由热更新 + B站音频终极保底",
   cacheControl: "no-cache",
   primaryKey: ["id"],
   defaultSearchType: "music",
